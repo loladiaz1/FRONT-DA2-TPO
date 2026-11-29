@@ -9,14 +9,15 @@ import { canDeleteRecords } from "../services/authService";
 import { cambiarEstadoPedido, eliminarPedido, obtenerPedidoPorId } from "../services/pedidoService";
 import { formatearPrecio } from "../utils/format";
 
-const accionesPorEstado = {
-  CREADO: [{ accion: "ASIGNAR", label: "Asignar pedido" }],
-  ASIGNADO: [{ accion: "EN_RUTA", label: "Marcar en ruta" }],
-  EN_RUTA: [
-    { accion: "ENTREGAR", label: "Marcar entregado" },
-    { accion: "FALLAR", label: "Reportar falla" },
-  ],
-};
+// Todas las acciones del patrón State quedan disponibles mientras el pedido no esté en un estado
+// final: el backend decide si la transición es válida y, si no lo es, responde 409 con el motivo.
+const ACCIONES_ESTADO = [
+  { accion: "ASIGNAR", label: "Asignar" },
+  { accion: "EN_RUTA", label: "Poner en ruta" },
+  { accion: "ENTREGAR", label: "Marcar entregado" },
+  { accion: "FALLAR", label: "Reportar falla" },
+];
+const ESTADOS_FINALES = ["ENTREGADO", "FALLIDO", "CANCELADO"];
 
 const nombreProducto = (producto) => (
   typeof producto === "string" ? producto : producto?.nombre || producto?.sku || "Producto"
@@ -60,7 +61,7 @@ function DetallePedido() {
       setPedido(await cambiarEstadoPedido(id, accion));
       setMessage("Estado del pedido actualizado correctamente.");
     } catch (requestError) {
-      setMessage(`No se pudo actualizar el estado. ${requestError.message}`);
+      setMessage(`No se pudo cambiar el estado. ${requestError.message}`);
       setMessageIsError(true);
     } finally {
       setChangingStatus(false);
@@ -83,14 +84,14 @@ function DetallePedido() {
   };
 
   if (loading) return <Loading message="Cargando pedido..." />;
-  if (error) return <div className="message message--error">{error}<p><Link to="/pedidos">Volver a pedidos</Link></p></div>;
+  if (error) return <div className="message message--error" role="alert">{error}<p><Link to="/pedidos">Volver a pedidos</Link></p></div>;
   if (notFound || !pedido) {
     return <div className="empty-state"><h2>Pedido no encontrado</h2><Link className="button button--primary" to="/pedidos">Volver a pedidos</Link></div>;
   }
 
   const canDelete = canDeleteRecords(user);
   const puedeGestionarEstado = ["ADMIN", "OPERADOR"].includes(user?.rol);
-  const accionesEstado = accionesPorEstado[pedido.estado] || [];
+  const accionesEstado = ESTADOS_FINALES.includes(pedido.estado) ? [] : ACCIONES_ESTADO;
 
   return (
     <section>
@@ -99,9 +100,8 @@ function DetallePedido() {
           <h1>Pedido #{pedido.id}</h1>
           <p>Detalle del despacho y de los productos solicitados.</p>
         </div>
-        <StatusBadge estado={pedido.estado} />
       </div>
-      {message && <p className={`message${messageIsError ? " message--error" : ""}`}>{message}</p>}
+      {message && <p className={`message${messageIsError ? " message--error" : ""}`} role="status">{message}</p>}
       <article className="detail-card order-detail">
         <dl>
           <div><dt>Estado</dt><dd><StatusBadge estado={pedido.estado} /></dd></div>

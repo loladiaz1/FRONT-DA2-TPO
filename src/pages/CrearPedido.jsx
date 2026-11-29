@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import Loading from "../components/Loading";
 import MapaDeposito from "../components/MapaDeposito";
-import { actualizarPedido, crearPedido, obtenerPedidoPorId } from "../services/pedidoService";
+import { nuevaClaveIdempotencia } from "../services/api";
+import { actualizarPedido, crearPedido, obtenerPedidoConEtag } from "../services/pedidoService";
 import { obtenerProductos } from "../services/catalogoService";
 import { formatearPrecio } from "../utils/format";
 import {
@@ -11,20 +12,27 @@ import {
 } from "../utils/direccionesPredefinidas";
 
 const nombreProducto = (producto) => producto.nombre || producto.sku;
+const lineaVacia = () => ({ productoId: "", cantidad: 1 });
 
 function CrearPedido() {
   const { id } = useParams();
   const isEditing = Boolean(id);
   const navigate = useNavigate();
   const [productos, setProductos] = useState([]);
-  const [lineas, setLineas] = useState([]);
-  const [productoId, setProductoId] = useState("");
-  const [form, setForm] = useState({
+  const [lineas, setLineas] = useState(() => [lineaVacia()]);
+  const [form, setFormState] = useState({
     clienteNombre: "",
     direccionEntrega: "",
+    descripcion: "",
     latitudEntrega: "",
     longitudEntrega: "",
   });
+  const [etag, setEtag] = useState(null);
+  // Misma clave mientras el formulario no cambie: un doble clic o un reintento crean un solo pedido.
+  const idempotencyKey = useRef(nuevaClaveIdempotencia());
+  const enviando = useRef(false);
+  const renovarClave = () => { idempotencyKey.current = nuevaClaveIdempotencia(); };
+  const setForm = (valor) => { renovarClave(); setFormState(valor); };
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -36,15 +44,22 @@ function CrearPedido() {
         if (!active) return;
         setProductos(data);
         if (isEditing) {
-          return obtenerPedidoPorId(id);
+          return obtenerPedidoConEtag(id);
         }
         return null;
       })
-      .then((pedido) => {
-        if (!active || !pedido || !isEditing) return;
-        setForm({
+      .then((resultado) => {
+        if (!active || !isEditing) return;
+        if (!resultado) {
+          setError("Pedido no encontrado.");
+          return;
+        }
+        const { pedido } = resultado;
+        setEtag(resultado.etag);
+        setFormState({
           clienteNombre: pedido.clienteNombre || "",
           direccionEntrega: pedido.direccionEntrega || "",
+          descripcion: pedido.descripcion || "",
           latitudEntrega: pedido.latitudEntrega ?? "",
           longitudEntrega: pedido.longitudEntrega ?? "",
         });
@@ -57,10 +72,11 @@ function CrearPedido() {
             cantidadesReservadas.set(key, (cantidadesReservadas.get(key) || 0) + (Number(item.cantidad) || 0));
           }
         });
-        setLineas(itemsActuales.map((item) => ({
-          productoId: item.productoId ?? item.producto?.id,
+        const lineasActuales = itemsActuales.map((item) => ({
+          productoId: String(item.productoId ?? item.producto?.id ?? ""),
           cantidad: Number(item.cantidad) || 1,
-        })));
+        }));
+        setLineas(lineasActuales.length ? lineasActuales : [lineaVacia()]);
         setProductos((actuales) => {
           const porId = new Map(actuales.map((producto) => [String(producto.id), producto]));
           itemsActuales.forEach((item) => {
@@ -90,35 +106,30 @@ function CrearPedido() {
     return () => { active = false; };
   }, [id, isEditing]);
 
-  const totalEstimado = useMemo(() => lineas.reduce((total, linea) => {
+  const totalEstimado = useMemo(() => lineas.filter((linea) => linea.productoId !== "").reduce((total, linea) => {
     const producto = productos.find((item) => String(item.id) === String(linea.productoId));
     return total + (Number(producto?.precio) || 0) * linea.cantidad;
   }, 0), [lineas, productos]);
 
-  const agregarProducto = () => {
-    if (!productoId) return;
-    setLineas((current) => {
-      const existing = current.find((linea) => String(linea.productoId) === productoId);
-      if (existing) {
-        return current.map((linea) => String(linea.productoId) === productoId
-          ? { ...linea, cantidad: linea.cantidad + 1 }
-          : linea);
-      }
-      return [...current, { productoId: Number(productoId), cantidad: 1 }];
-    });
+  const lineasElegidas = lineas.filter((linea) => linea.productoId !== "");
+
+  const agregarLinea = () => {
+    renovarClave();
+    setLineas((current) => [...current, lineaVacia()]);
+  };
+
+  const actualizarLinea = (indice, cambios) => {
+    renovarClave();
+    setLineas((current) => current.map((linea, i) => (i === indice ? { ...linea, ...cambios } : linea)));
     setError("");
   };
 
-  const actualizarCantidad = (id, cantidad) => {
-    const value = Number(cantidad);
-    if (!Number.isInteger(value) || value < 1) return;
-    setLineas((current) => current.map((linea) => String(linea.productoId) === String(id)
-      ? { ...linea, cantidad: value }
-      : linea));
-  };
-
-  const quitarProducto = (id) => {
-    setLineas((current) => current.filter((linea) => String(linea.productoId) !== String(id)));
+  const quitarLinea = (indice) => {
+    renovarClave();
+    setLineas((current) => {
+      const restantes = current.filter((_, i) => i !== indice);
+      return restantes.length ? restantes : [lineaVacia()];
+    });
   };
 
   const seleccionarEntrega = ({ latitud, longitud }) => {
@@ -153,44 +164,47 @@ function CrearPedido() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (enviando.current) return;
     setError("");
-    let latitudEntrega = Number(form.latitudEntrega);
-    let longitudEntrega = Number(form.longitudEntrega);
 
-    // Si aún no se marcaron las coordenadas, intentar resolverlas por catálogo
-    if (form.latitudEntrega === "" || form.longitudEntrega === "") {
-      const match = buscarCoordenadasPorDireccion(form.direccionEntrega);
-      if (match) {
-        latitudEntrega = match.latitud;
-        longitudEntrega = match.longitud;
-        setForm((actual) => ({
-          ...actual,
-          latitudEntrega: match.latitud,
-          longitudEntrega: match.longitud,
-        }));
-      }
-    }
-
-    if (form.latitudEntrega === "" && !Number.isFinite(latitudEntrega)
-        || !Number.isFinite(latitudEntrega) || latitudEntrega < -90 || latitudEntrega > 90
-        || !Number.isFinite(longitudEntrega) || longitudEntrega < -180 || longitudEntrega > 180) {
-      setError("Seleccioná en el mapa o en las sugerencias el punto de entrega antes de confirmar el pedido.");
-      return;
-    }
-    if (lineas.length === 0) {
+    // Las cantidades del mismo producto en varias líneas se suman.
+    const cantidades = new Map();
+    lineasElegidas.forEach(({ productoId: itemId, cantidad }) => {
+      cantidades.set(String(itemId), (cantidades.get(String(itemId)) || 0) + Number(cantidad));
+    });
+    if (cantidades.size === 0) {
       setError("Agregá al menos un producto al pedido.");
       return;
     }
-
-    const stockInsuficiente = lineas.some((linea) => {
-      const producto = productos.find((item) => String(item.id) === String(linea.productoId));
-      return !producto || linea.cantidad > Number(producto.stockDisponible);
+    if ([...cantidades.values()].some((cantidad) => !Number.isInteger(cantidad) || cantidad < 1)) {
+      setError("Cada producto tiene que tener una cantidad entera mayor a cero.");
+      return;
+    }
+    const stockInsuficiente = [...cantidades.entries()].some(([itemId, cantidad]) => {
+      const producto = productos.find((item) => String(item.id) === itemId);
+      return !producto || cantidad > Number(producto.stockDisponible);
     });
     if (stockInsuficiente) {
       setError("La cantidad solicitada supera el stock disponible. Actualizá el catálogo e intentá nuevamente.");
       return;
     }
 
+    // Coordenadas: las del mapa o las del catálogo de direcciones; si no hay, el backend
+    // las resuelve con su propio catálogo de direcciones de CABA.
+    let latitudEntrega = form.latitudEntrega === "" ? null : Number(form.latitudEntrega);
+    let longitudEntrega = form.longitudEntrega === "" ? null : Number(form.longitudEntrega);
+    if (latitudEntrega === null || longitudEntrega === null) {
+      const match = buscarCoordenadasPorDireccion(form.direccionEntrega);
+      latitudEntrega = match ? match.latitud : null;
+      longitudEntrega = match ? match.longitud : null;
+    }
+    if (latitudEntrega !== null && (!Number.isFinite(latitudEntrega) || latitudEntrega < -90 || latitudEntrega > 90
+        || !Number.isFinite(longitudEntrega) || longitudEntrega < -180 || longitudEntrega > 180)) {
+      setError("El punto de entrega no es válido. Elegilo de nuevo en el mapa o en las sugerencias.");
+      return;
+    }
+
+    enviando.current = true;
     setSaving(true);
     try {
       const payload = {
@@ -198,15 +212,18 @@ function CrearPedido() {
         direccionEntrega: form.direccionEntrega.trim(),
         latitudEntrega,
         longitudEntrega,
-        items: lineas.map(({ productoId: itemId, cantidad }) => ({ productoId: itemId, cantidad })),
+        items: [...cantidades.entries()].map(([itemId, cantidad]) => ({ productoId: Number(itemId), cantidad })),
       };
+      const descripcion = form.descripcion.trim();
+      if (descripcion) payload.descripcion = descripcion;
       const pedido = isEditing
-        ? await actualizarPedido(id, payload)
-        : await crearPedido(payload);
-      navigate(`/pedidos/${pedido.id || id}`);
+        ? await actualizarPedido(id, payload, etag, idempotencyKey.current)
+        : await crearPedido(payload, idempotencyKey.current);
+      navigate(`/pedidos/${pedido?.id || id}`);
     } catch (requestError) {
       setError(`No se pudo ${isEditing ? "guardar" : "crear"} el pedido. ${requestError.message}`);
     } finally {
+      enviando.current = false;
       setSaving(false);
     }
   };
@@ -256,6 +273,17 @@ function CrearPedido() {
             </span>
           </label>
 
+          <label htmlFor="descripcion">
+            Descripción
+            <input
+              id="descripcion"
+              value={form.descripcion}
+              onChange={(event) => setForm({ ...form, descripcion: event.target.value })}
+              maxLength={255}
+              placeholder={isEditing ? "" : "Opcional: si la dejás vacía se genera con el cliente y la dirección"}
+            />
+          </label>
+
           <div style={{ margin: "4px 0 16px 0" }}>
             <span style={{ fontSize: "12px", color: "var(--text-secondary)", display: "block", marginBottom: "6px" }}>
               📍 Direcciones frecuentes de entrega (clic para autocompletar):
@@ -290,84 +318,75 @@ function CrearPedido() {
             </p>
           </section>
 
-          <div className="add-product">
-            <label htmlFor="productoPedido">
-              Producto
-              <select
-                id="productoPedido"
-                value={productoId}
-                onChange={(event) => setProductoId(event.target.value)}
-                disabled={productos.length === 0}
-              >
-                <option value="">Seleccioná un producto</option>
-                {productos.map((producto) => (
-                  <option
-                    key={producto.id}
-                    value={producto.id}
-                    disabled={Number(producto.stockDisponible) <= 0}
-                  >
-                    {producto.sku} · {nombreProducto(producto)} · Stock: {producto.stockDisponible}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button type="button" className="button button--secondary" onClick={agregarProducto} disabled={!productoId}>
-              Agregar producto
-            </button>
-          </div>
-
-          {lineas.length > 0 && (
-            <div className="order-lines">
-              <h2>Productos del pedido</h2>
-              {lineas.map((linea) => {
-                const producto = productos.find((item) => String(item.id) === String(linea.productoId));
-                if (!producto) return null;
-                const stock = Number(producto.stockDisponible) || 0;
-                const excedeStock = linea.cantidad > stock;
-                return (
-                  <div className="order-line" key={linea.productoId}>
-                    <div>
-                      <strong>{nombreProducto(producto)}</strong>
-                      <span>{producto.sku} · {formatearPrecio(producto.precio, producto.moneda)} c/u · Stock: {stock}</span>
-                    </div>
-                    <label className="order-line__quantity" htmlFor={`cantidad-${producto.id}`}>
-                      Cantidad
-                      <input
-                        id={`cantidad-${producto.id}`}
-                        type="number"
-                        min="1"
-                        value={linea.cantidad}
-                        onChange={(event) => actualizarCantidad(producto.id, event.target.value)}
-                      />
-                    </label>
+          <div className="order-lines">
+            <h2>Productos del pedido</h2>
+            {lineas.map((linea, indice) => {
+              const producto = productos.find((item) => String(item.id) === String(linea.productoId));
+              const stock = Number(producto?.stockDisponible) || 0;
+              const excedeStock = producto && linea.cantidad > stock;
+              return (
+                <div className="order-line" key={indice}>
+                  <label htmlFor={`producto-${indice}`}>
+                    Producto {indice + 1}
+                    <select
+                      id={`producto-${indice}`}
+                      value={linea.productoId}
+                      onChange={(event) => actualizarLinea(indice, { productoId: event.target.value })}
+                      disabled={productos.length === 0}
+                    >
+                      <option value="">Seleccioná un producto</option>
+                      {productos.map((item) => (
+                        <option key={item.id} value={item.id} disabled={Number(item.stockDisponible) <= 0}>
+                          {item.sku} · {nombreProducto(item)} · {formatearPrecio(item.precio, item.moneda)} · Stock: {item.stockDisponible}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="order-line__quantity" htmlFor={`cantidad-${indice}`}>
+                    Cantidad
+                    <input
+                      id={`cantidad-${indice}`}
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={linea.cantidad}
+                      onChange={(event) => actualizarLinea(indice, { cantidad: Number(event.target.value) })}
+                    />
+                  </label>
+                  {lineas.length > 1 && (
                     <button
                       type="button"
                       className="button button--danger-link"
-                      onClick={() => quitarProducto(producto.id)}
-                      aria-label={`Quitar ${nombreProducto(producto)}`}
+                      onClick={() => quitarLinea(indice)}
+                      aria-label={`Quitar el producto ${indice + 1}`}
                     >
                       Quitar
                     </button>
-                    {excedeStock && <span className="field-hint field-hint--error">Stock insuficiente.</span>}
-                  </div>
-                );
-              })}
+                  )}
+                  {excedeStock && <span className="field-hint field-hint--error">Stock insuficiente.</span>}
+                </div>
+              );
+            })}
+            <button type="button" className="button button--secondary" onClick={agregarLinea}>
+              Agregar otro producto
+            </button>
+            {lineasElegidas.length > 0 && (
               <p className="order-estimate">
                 Estimación informativa: <strong>{formatearPrecio(totalEstimado)}</strong>
                 <span>El total definitivo lo calcula el backend.</span>
               </p>
-            </div>
-          )}
+            )}
+          </div>
 
           <p className="order-preview">
             Al confirmar, el backend valida el stock y lo reserva como parte del checkout. No reserves stock manualmente antes.
           </p>
-          {error && <p className="message message--error">{error}</p>}
+          {error && <p className="message message--error" role="alert">{error}</p>}
 
           <div className="form-actions">
             <Link className="button button--secondary" to="/pedidos">Cancelar</Link>
             <button className="button button--primary" type="submit" disabled={saving || loadingProducts}>
-              {saving ? (isEditing ? "Guardando..." : "Creando...") : (isEditing ? "Guardar cambios" : "Confirmar pedido")}
+              {saving ? (isEditing ? "Guardando..." : "Creando...") : (isEditing ? "Guardar cambios" : "Crear pedido")}
             </button>
           </div>
         </form>

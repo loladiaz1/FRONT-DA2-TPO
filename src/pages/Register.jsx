@@ -63,7 +63,7 @@ function Register() {
           </p>
         </div>
 
-        {error && <div className="message message--error">{error}</div>}
+        {error && <div className="message message--error" role="alert">{error}</div>}
         {success && <div className="message">{success}</div>}
 
         <form onSubmit={handleSubmit}>

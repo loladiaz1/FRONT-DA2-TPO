@@ -82,7 +82,7 @@ h1 { margin-bottom: 8px; font-size: 30px; line-height: 1.2; }
 .detail-card dl { display: grid; gap: 20px; }
 .detail-card dt { margin-bottom: 6px; color: var(--text-secondary); font-size: 13px; font-weight: 700; }
 .detail-card dd { font-size: 16px; font-weight: 600; }
-.detail-total { color: var(--primary); font-size: 22px !important; }
+.detail-total { color: var(--accent); font-size: 22px !important; }
 .catalog-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
 .product-card { display: flex; flex-direction: column; gap: 13px; padding: 20px; border: 1px solid var(--border); border-radius: 9px; background: var(--white); }
 .product-card__heading { display: flex; justify-content: space-between; gap: 10px; color: var(--text-secondary); font-size: 12px; font-weight: 700; }

@@ -50,7 +50,7 @@ function Login() {
           </p>
         </div>
 
-        {error && <div className="message message--error">{error}</div>}
+        {error && <div className="message message--error" role="alert">{error}</div>}
 
         <form onSubmit={handleSubmit}>
           <label>
@@ -92,7 +92,7 @@ function Login() {
           <span style={{ display: "block", fontSize: "12px", color: "var(--text-secondary)", marginBottom: "8px" }}>
             Ingresá las credenciales de tu cuenta.
           </span>
-          <span className="field-hint">El registro crea una cuenta con rol OPERADOR. La cuenta administrativa es admin / admin123 y solo ella puede eliminar registros.</span>
+          <span className="field-hint">El registro crea una cuenta con rol OPERADOR. Solo la cuenta administrativa puede eliminar registros.</span>
         </div>
 
         <div style={{ textAlign: "center", marginTop: "18px", fontSize: "13px" }}>
