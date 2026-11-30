@@ -228,19 +228,23 @@ export const generarTrayectoriaAproximada = (origen, destino, direccionTexto = "
   const [latOrig, lonOrig] = origen;
   const [latDest, lonDest] = destino;
 
-  // Si coincide con alguna de las 10 rutas fijas, devolvemos la ruta calibrada
-  const coincidencia = buscarCoordenadasPorDireccion(direccionTexto);
-  if (coincidencia?.rutaAproximada) {
-    return coincidencia.rutaAproximada;
-  }
+  const esOrigenBarracas = Math.abs(latOrig - DEPOSITO_BARRACAS.latitud) < 0.01
+    && Math.abs(lonOrig - DEPOSITO_BARRACAS.longitud) < 0.01;
 
-  // Si las coordenadas de destino coinciden con alguno de los 10 puntos (tolerancia 0.005)
-  const itemPorCoordenadas = DIRECCIONES_PREDEFINIDAS.find((item) => (
-    Math.abs(item.latitud - latDest) < 0.005
-    && Math.abs(item.longitud - lonDest) < 0.005
-  ));
-  if (itemPorCoordenadas?.rutaAproximada) {
-    return itemPorCoordenadas.rutaAproximada;
+  if (esOrigenBarracas) {
+    // Si coincide con alguna de las 10 rutas fijas, devolvemos la ruta calibrada desde Barracas
+    const coincidencia = buscarCoordenadasPorDireccion(direccionTexto);
+    if (coincidencia?.rutaAproximada) {
+      return coincidencia.rutaAproximada;
+    }
+
+    const itemPorCoordenadas = DIRECCIONES_PREDEFINIDAS.find((item) => (
+      Math.abs(item.latitud - latDest) < 0.005
+      && Math.abs(item.longitud - lonDest) < 0.005
+    ));
+    if (itemPorCoordenadas?.rutaAproximada) {
+      return itemPorCoordenadas.rutaAproximada;
+    }
   }
 
   // Generación algorítmica de ruta urbana (recorrido en arterias perpendiculares con curvas suaves)
